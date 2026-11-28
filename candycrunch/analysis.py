@@ -506,7 +506,7 @@ def glycan_to_graph_monos(glycan):
             comp = {}
         base = [k for k in comp if k not in SUBSTITUENTS]
         modification = get_modification(label)
-        positions = re.findall(r'(\d|O)?(PCho|PEtN|Ac|Me|S|P)', modification)
+        positions = re.findall(r'((?:\d/)*\d|O)?(PCho|PEtN|Ac|Me|S|P)', modification)
         # glycowork's composition drops what it does not know (Qui3NAc becomes dHex, ManNAcA HexNAc), so a residue is
         # only derived if its substituents, an alditol, a stereo prefix, a lactone or an aglycone fully explain it; a substituent
         # written straight after another one belongs to it (GlcNAc1PP, Man3PMe, GlcN4PPEtN) and does not sit at an unknown position; a furanose (Galf2Ac,
@@ -514,7 +514,7 @@ def glycan_to_graph_monos(glycan):
         if (len(base) != 1 or comp[base[0]] != 1 or base[0] not in derivatization_sites['permethylated'] or
                 (core := map_to_basic(get_core(label), obfuscate_ptm = False)) not in (base[0], 'Ins') or
                 Counter(s for _, s in positions) != {k: v for k, v in comp.items() if k in SUBSTITUENTS and k != '-H2O'} or
-                re.sub(r'(\d|O)?(PCho|PEtN|Ac|Me|S|P)|\d,\dlactone|^[DL]-|-ol$|^1(Ser|Thr|Asn|Cer)$', '', modification) or
+                re.sub(r'((?:\d/)*\d|O)?(PCho|PEtN|Ac|Me|S|P)|\d,\dlactone|^[DL]-|-ol$|^1(Ser|Thr|Asn|Cer)$', '', modification) or
                 re.search(r'(?<=[A-NP-Za-z])(PCho|PEtN|Ac|Me|S|P)', modification)):
             # everything else (Kdo, heptoses, furanoses, QuiNAc, diphosphates, ...) is read off its atoms, if glycowork can write it as SMILES
             try:
@@ -523,13 +523,14 @@ def glycan_to_graph_monos(glycan):
                 pass
             continue
         base = base[0]
-        # a substituent without a number sits on the amine of a hexosamine (GlcNS), one on O at an unknown hydroxyl
-        subs = [(s, int(p) if p.isdigit() else 2 if not p and get_core(label).endswith('N') else None) for p, s in
+        # a substituent without a number sits on the amine of a hexosamine (GlcNS), one on O at an unknown hydroxyl, one at alternative positions (Gal3/6S)
+        # at one of them, so like O on every fragment keeping one of them
+        subs = [(s, {int(x) for x in p.split('/')} if p[:1].isdigit() else {2} if not p and get_core(label).endswith('N') else None) for p, s in
                 positions] + [('-H2O', None)] * comp.get('-H2O', 0)
         base_attr = mono_attributes[base]
         frags = [f for f in base_attr['mass'] if f == base or core == base]
         hydroxyls = set(derivatization_sites['peracetylated'][base])
-        in_frag = {f: [s for s, p in subs if p in base_attr['atoms'][f] or (p is None and hydroxyls & set(base_attr['atoms'][f]))]
+        in_frag = {f: [s for s, p in subs if (p if p is not None else hydroxyls) & set(base_attr['atoms'][f])]
                    for f in frags}
         mono_attributes[key] = {'atoms': {key if f == base else f: base_attr['atoms'][f] for f in frags}} | {
             prop: {key if f == base else f: base_attr[prop][f] + sum(SUBSTITUENTS[s][prop] for s in in_frag[f])
@@ -4097,6 +4098,15 @@ N_TERMINAL_O_GLYCOPROTEASES = {'IMPa', 'OgpA', 'OpeRATOR', 'SmE'}
 O_SITE_GLYCANS = {'H1N1': 910, 'N1': 846, 'H1N1A1': 420, 'H2N2': 360, 'H1N1A2': 209, 'H2N2A2': 137, 'H2N2A1': 122, 'H2N2F1A1': 65, 'H1N2': 59, 'H1N2A1': 38, 'H2N2F1': 37,
                   'H1N1F1': 35, 'N2': 32, 'H2N2F1A2': 20, 'H1N3A1': 15, 'H2N3F1A1': 9, 'H2N2A3': 9, 'N1A1': 7, 'H1N2F1': 5, 'H1N3': 5, 'H2N3F1': 4, 'H1N3F1': 4, 'H1N3F1A1': 4}
 O_SITE_PRIOR_WEIGHT = 0.01
+# How often a Ser or Thr of these peptides carries a glycan at all (sites occupied, sites), from the same validated O-glycopeptides' fully localized placements. The site prior
+# above is the frequency of a glycan given that its site is occupied, so alone it charged every further glycan its log frequency and an empty site nothing, and a total such as
+# H2N2 stayed one core 2 where the paired scans' ions between two Thr sides with two T antigens (68 glycopeptides with one curated placement and two glycans, all read as one).
+# Each occupied site adds O_OCCUPANCY_WEIGHT x the log odds of its residue. Learned on four of the five proteins and tested on the fifth (5,919 glycopeptides of 34 samples):
+# the validated placement first in 0.759 of 903 glycopeptides with several placements (0.720 without; weight 0.01: 0.761, 0.02: 0.743), and the collisional HexNAc oxonium
+# ratio at glycopeptide level (75th percentile < 0.6: no GlcNAc; 25th percentile > 5: a GlcNAc) contradicting the best placement's glycans in 28 glycopeptides (39 without;
+# 0.01: 33, 0.02: 49); the O-glycoprotease cut, 0 either way. Thr with Pro at +3 (0.96-0.98 occupied) ranks as Thr alone
+O_SITE_OCCUPANCY = {'S': (357, 1104), 'T': (2002, 2524)}
+O_OCCUPANCY_WEIGHT = 0.005
 # Oxonium ions only a glycan of two or more HexNAc makes (HexNAc2, HexHexNAc2, Hex2HexNAc2, and their Neu5Ac forms); two glycans of one HexNAc each, on two sites, never
 # make them. In the collisional scans of the Malaker lab's 34 O-glycoprotein samples one of them above 1% of the base peak (10 ppm) sits in 29% of spectra whose total
 # composition must hold such a glycan and in 1.0% of spectra with one HexNAc (HexNAc-only totals, Tn on several sites, 0.8-3.9%; adjacent Ser/Thr no more often); the
@@ -4146,7 +4156,7 @@ def glycan_splits(composition, glycan_space, max_glycans = 4, glycan_class = 'O'
 def rank_glycopeptide_sites(peptide, glycans, fragment_masses, intensities = None, charge = 2, candidate_sites = None, glycan_class = None,
                             fragmentation_method = None, mass_threshold = 0.2, mass_threshold_ppm = 10, top_n_peaks = None, protease = None, prior_weight = 0.1,
                             glycan_space = None, site_prior_weight = None, collisional_masses = None, extended_weight = 0.2, margin = 0.02, max_placements = 200000,
-                            n_term_modification = None):
+                            n_term_modification = None, occupancy_weight = None):
     """Ranks the placements of a glycopeptide's glycans on its candidate sites by the site-determining ions of its MS2 spectra, the backbone ions (c/z with
     electron transfer, b/y with collisional activation) that carry every glycan whose site they cover, plus priors from the protease, from how often each glycan
     sits on a site, and from the oxonium ions of its collisional scans\n
@@ -4171,6 +4181,8 @@ def rank_glycopeptide_sites(peptide, glycans, fragment_masses, intensities = Non
     | glycan_space (list): the glycans a site can carry, as composition dicts; given, the glycans are split anew (glycan_splits); default:None
     | site_prior_weight (float): what each glycan of a placement adds per unit of its log frequency on a site (O_SITE_GLYCANS); default:None (O_SITE_PRIOR_WEIGHT for
     |                            glycan_class 'O', else 0)
+    | occupancy_weight (float): what each occupied Ser or Thr adds per unit of the log odds that its residue carries a glycan (O_SITE_OCCUPANCY), where the glycans hold
+    |                           two or more HexNAc between them (how many glycans they are is open); default:None (O_OCCUPANCY_WEIGHT for glycan_class 'O', else 0)
     | collisional_masses (list): peak dictionaries of the glycopeptide's collisional (HCD) scans; a placement with a glycan of two or more HexNAc gains extended_weight x
     |                            the share of them holding an oxonium ion only such a glycan makes (EXTENDED_OXONIUM, 1% of the base peak or more, 10 ppm); default:None
     | extended_weight (float): see collisional_masses; default:0.2
@@ -4290,6 +4302,11 @@ def rank_glycopeptide_sites(peptide, glycans, fragment_masses, intensities = Non
     seen = sum(O_SITE_GLYCANS.values())
     canonical = {k: canonicalize_composition(composition_of[k], as_string = True) for k in placed}
     prior = np.array([sum(math.log(O_SITE_GLYCANS.get(canonical[k], 0.5) / seen) for _, k in p) for p in placements]) * site_prior_weight
+    if occupancy_weight is None:
+        occupancy_weight = O_OCCUPANCY_WEIGHT if glycan_class == 'O' else 0.0
+    if occupancy_weight and sum(composition_of[k].get('HexNAc', 0) for _, k in placements[0]) >= 2:
+        odds = {r: math.log(occupied / (sites - occupied)) for r, (occupied, sites) in O_SITE_OCCUPANCY.items()}
+        prior += occupancy_weight * np.array([sum(odds.get(peptide[s], 0.0) for s, _ in p) for p in placements])
     if protease in N_TERMINAL_O_GLYCOPROTEASES:
         prior += np.array([prior_weight if p[0][0] == 0 else 0.0 for p in placements])
     if collisional_masses:
@@ -5404,6 +5421,36 @@ def deisotope_ms2(peaks, precursor_charge, mass_tolerance = 0.2, sum_intensities
         else:
             deisotoped[sorted_peaks[i][0]] = sorted_peaks[i][1]
     return dict(sorted(deisotoped.items(), key = lambda x: x[1], reverse = True))
+
+
+def spectrum_hits(input_string, peaks, charge, mass_threshold = 0.5, mass_threshold_ppm = None, mass_tag = None, sample_prep = 'underivatized', max_cleavages = 3, **kwargs):
+    """CandyCrumbs of an MS2 spectrum as the app and the batch report draw it: on its monoisotopic peaks, so isotope peaks stay unlabeled\n
+    | Arguments:
+    | :-
+    | input_string (string/dict): anything CandyCrumbs accepts, i.e., a glycan, a composition, a peptide*glycan* string, or an input dict
+    | peaks (dict): MS2 spectrum as m/z : intensity
+    | charge (int): signed precursor charge
+    | mass_threshold (float): fragment tolerance in Da, also the window of deisotoping (at most 0.05); default:0.5
+    | mass_threshold_ppm (float): fragment tolerance in ppm, which then bounds the matches alone; default:None
+    | mass_tag (float): mass of the glycan label or reducing end modification, as in CandyCrumbs; default:None
+    | sample_prep (string): underivatized/permethylated/deuteropermethylated/peracetylated; default:'underivatized'
+    | max_cleavages (int): maximum concurrent fragmentations per mass; default:3
+    | **kwargs: passed straight to CandyCrumbs, e.g., fragmentation_method, disable_X_cross_rings, sialic_derivatization\n
+    | Returns:
+    | :-
+    | Returns the CandyCrumbs hit_dict, for plot_annotated_spectrum
+    """
+    # As the pipeline scores deisotoped spectra: offered to CandyCrumbs, the M+1 and M+2 of carbon-rich (permethylated) fragments took cross-ring or
+    # three-cleavage labels. A pattern whose apex is more than twice its first peak keeps both: the first is a noise peak below a fragment as often as the
+    # monoisotopic peak of a heavy fragment, whose M+1 is often the most intense one (and more so when the isolation window centered the precursor's M+1);
+    # glycopeptides with bounded isotope ratios, as the glycopeptide functions score them
+    glycopeptide = bool(resolve_spectrum_input(input_string)[0])
+    mono = sorted({m for relabel in (False, True) for m in deisotope_ms2(peaks, max(abs(charge), 1), min(mass_threshold, 0.05), relabel = relabel,
+                                                                          bound_isotope_ratio = glycopeptide)})
+    # (a ppm tolerance alone bounds the matches: CandyCrumbs' Da window, 0.5 by default, is then wider at any fragment m/z)
+    return CandyCrumbs(input_string, mono, None if mass_threshold_ppm is not None else mass_threshold, mass_threshold_ppm = mass_threshold_ppm,
+                       max_cleavages = max_cleavages, simplify = True, charge = charge, mass_tag = mass_tag, sample_prep = sample_prep,
+                       intensities = [peaks[m] for m in mono], **kwargs)
 
 
 def plot_annotated_spectrum(input_string, spectrum, intensities = None, mass_threshold = None,
